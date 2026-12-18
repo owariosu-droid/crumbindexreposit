@@ -8,7 +8,7 @@ import discord
 import memory
 import vectors
 from routing import keywords
-from safeguards import safe_record, SECRET
+from safeguards import safe_record, blocked, private_channel
 from search_engine import clean_snippet, tokenize, user_can_read, search_messages
 
 GROUPS = [
@@ -40,7 +40,7 @@ def visible(i):
         c.id
         for c in i.guild.text_channels
         if isinstance(c, discord.TextChannel)
-        and not SECRET.search(c.name)
+        and not blocked(c.id, c.name)
         and i.guild.me
         and user_can_read(c, i.user)
         and user_can_read(c, i.guild.me)
@@ -106,11 +106,20 @@ async def hybrid(i, question, terms, hints, rows, limit, *, local_only=False):
         return []
     terms = keywords(" ".join(terms))
     extra = list(dict.fromkeys(expand(terms) + hints))[:18]
+    model_channels = {
+        cid
+        for cid in channels
+        if i.guild.get_channel(cid)
+        and not private_channel(cid, i.guild.get_channel(cid).name)
+    }
     scores = (
         {}
         if local_only
+        or not model_channels
+        or len(rows) >= limit
+        and all(set(terms).issubset(tokenize(r["snippet"])) for r in rows[:limit])
         else await vectors.lookup(
-            i.guild_id, channels, question + " " + " ".join(terms)
+            i.guild_id, model_channels, question + " " + " ".join(terms)
         )
     )
     rows = [r for r in rows if r["channel_id"] in channels]

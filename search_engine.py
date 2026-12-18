@@ -1,4 +1,6 @@
-from safeguards import safe_record, SECRET
+import asyncio
+from collections import Counter
+from safeguards import safe_record, blocked
 import os
 import re
 from datetime import datetime
@@ -131,9 +133,9 @@ def score_text(
     score = 0.0
     matched_terms = 0
 
-    words = tokenize(text_lower)
+    words = Counter(tokenize(text_lower))
     for term in terms:
-        count = words.count(term) + words.count(term + 's')
+        count = words[term] + words[term + "s"]
 
         if not count:
             continue
@@ -142,10 +144,7 @@ def score_text(
         score += 3.0
         score += min(count, 3) * 0.5
 
-        if re.search(
-            rf"\b{re.escape(term)}\b",
-            text_lower,
-        ):
+        if words[term]:
             score += 1.5
 
     if terms:
@@ -225,13 +224,20 @@ async def search_messages(
     # Normal message matches
     # --------------------------------------------------
 
-    for row in message_candidates:
+    readable={}
+    def can_read(channel):
+        if channel.id not in readable:
+            readable[channel.id] = bool(guild.me and user_can_read(channel, member) and user_can_read(channel,guild.me))
+        return readable[channel.id]
+
+    for idx,row in enumerate(message_candidates):
+        if idx%64==0:await asyncio.sleep(0)
         channel = guild.get_channel(row["channel_id"])
 
-        if not isinstance(channel, discord.TextChannel) or SECRET.search(channel.name):
+        if not isinstance(channel, discord.TextChannel) or blocked(channel.id,channel.name):
             continue
 
-        if not user_can_read(channel, member) or not user_can_read(channel, guild.me):
+        if not can_read(channel):
             continue
 
         score, matched_terms = score_text(
@@ -257,7 +263,8 @@ async def search_messages(
                 "score": score,
                 "message_id": row["message_id"],
                 "channel_id": row["channel_id"],
-                "channel_name": row["channel_name"],
+                "channel_name": channel.name,
+                "original_channel": row["channel_name"],
                 "author_id": row["author_id"],
                 "author_name": row["author_name"],
                 "content": row["content"],
@@ -277,13 +284,14 @@ async def search_messages(
     # Attachment filename matches
     # --------------------------------------------------
 
-    for row in attachment_candidates:
+    for idx,row in enumerate(attachment_candidates):
+        if idx%64==0:await asyncio.sleep(0)
         channel = guild.get_channel(row["channel_id"])
 
-        if not isinstance(channel, discord.TextChannel) or SECRET.search(channel.name):
+        if not isinstance(channel, discord.TextChannel) or blocked(channel.id,channel.name):
             continue
 
-        if not user_can_read(channel, member) or not user_can_read(channel, guild.me):
+        if not can_read(channel):
             continue
 
         file_kind, icon = attachment_kind(
@@ -328,8 +336,10 @@ async def search_messages(
                 "score": score,
                 "message_id": row["message_id"],
                 "attachment_id": row["attachment_id"],
+                "parent_content":row["parent_content"],
                 "channel_id": row["channel_id"],
-                "channel_name": row["channel_name"],
+                "channel_name": channel.name,
+                "original_channel": row["channel_name"],
                 "author_id": row["author_id"],
                 "author_name": row["author_name"],
                 "content": (
@@ -358,4 +368,10 @@ async def search_messages(
         reverse=True,
     )
 
-    return [row for row in ranked if safe_record(row)][:limit]
+    results=[]
+    for idx,item in enumerate(ranked):
+        if idx%32==0:await asyncio.sleep(0)
+        if safe_record(item):
+            results.append(item)
+            if len(results)>=limit:break
+    return results

@@ -1,3 +1,4 @@
+from safeguards import blocked, secret
 import os
 from datetime import datetime
 from typing import Optional
@@ -44,6 +45,10 @@ CREATE TABLE IF NOT EXISTS attachments (
 """
 
 INDEXES = [
+    "CREATE INDEX IF NOT EXISTS crumb_recent ON messages(guild_id,created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS crumb_near ON messages(guild_id,channel_id,created_at)",
+    "CREATE INDEX IF NOT EXISTS crumb_files ON attachments(guild_id,created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS crumb_parent ON attachments(message_id)",
     "CREATE INDEX IF NOT EXISTS crumb_author ON messages(guild_id,author_id,created_at,message_id)",
     """
     CREATE INDEX IF NOT EXISTS idx_messages_guild
@@ -83,8 +88,13 @@ async def init_database():
         await db.commit()
 
 
+def omit(message):
+    return (message.author.bot or blocked(message.channel.id,message.channel.name)
+            or secret(message.content) or secret(message.author.display_name)
+            or any(secret(a.filename) for a in message.attachments))
+
 def message_row(message: discord.Message):
-    if message.author.bot:
+    if omit(message):
         return None
 
     content = message.content.strip()
@@ -108,7 +118,7 @@ def message_row(message: discord.Message):
 
 
 def attachment_rows(message: discord.Message):
-    if message.author.bot:
+    if omit(message):
         return []
 
     rows = []
@@ -126,7 +136,7 @@ def attachment_rows(message: discord.Message):
                 attachment.filename,
                 attachment.content_type,
                 attachment.size,
-                attachment.url,
+                "",  # Discord CDN URLs can contain signed access parameters.
                 message.created_at.isoformat(),
                 message.jump_url,
             )
@@ -297,33 +307,30 @@ async def upsert_batches(message_rows, attachment_rows_batch):
         await db.commit()
 
 
-async def delete_indexed_message(message_id: int):
-    async with aiosqlite.connect(DATABASE_PATH) as db:
-        await db.execute(
-            "DELETE FROM messages WHERE message_id = ?",
-            (message_id,),
-        )
-        await db.execute(
-            "DELETE FROM attachments WHERE message_id = ?",
-            (message_id,),
-        )
+async def delete_indexed_message(*message_ids):
+    if not message_ids:return
+    values=[(mid,) for mid in message_ids]
+    async with aiosqlite.connect(DATABASE_PATH,timeout=10) as db:
+        for table in ("messages","attachments"):
+            await db.executemany(f"DELETE FROM {table} WHERE message_id=?",values)
+        if await db.execute_fetchall("SELECT 1 FROM sqlite_master WHERE type='table' AND name='crumb_vectors'"):
+            await db.executemany("DELETE FROM crumb_vectors WHERE mid=?",values)
         await db.commit()
 
 
-async def indexed_message_count() -> int:
+async def counts(guild_id, channel_ids):
+    ids = list(channel_ids)
+    if not ids:
+        return 0, 0
+    totals = [0,0]
     async with aiosqlite.connect(DATABASE_PATH) as db:
-        cursor = await db.execute("SELECT COUNT(*) FROM messages")
-        row = await cursor.fetchone()
-
-    return int(row[0]) if row else 0
-
-
-async def indexed_attachment_count() -> int:
-    async with aiosqlite.connect(DATABASE_PATH) as db:
-        cursor = await db.execute("SELECT COUNT(*) FROM attachments")
-        row = await cursor.fetchone()
-
-    return int(row[0]) if row else 0
+        for start in range(0,len(ids),500):
+            batch=ids[start:start+500]
+            marks=','.join('?' for _ in batch)
+            for n,table in enumerate(("messages","attachments")):
+                result=await db.execute_fetchall(f"SELECT COUNT(*) FROM {table} WHERE guild_id=? AND channel_id IN ({marks})",(guild_id,*batch))
+                totals[n]+=result[0][0]
+    return tuple(totals)
 
 
 async def latest_indexed_time(
@@ -434,6 +441,7 @@ async def fetch_attachment_candidates(
     sql = f"""
         SELECT
             attachment_id,
+            (SELECT m.content FROM messages m WHERE m.message_id=attachments.message_id AND m.guild_id=attachments.guild_id) AS parent_content,
             message_id,
             channel_id,
             channel_name,

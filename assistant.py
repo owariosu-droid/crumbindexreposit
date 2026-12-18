@@ -2,7 +2,16 @@
 
 import asyncio
 from presentation import preview
-from safeguards import SECRET, safe_record, unsafe
+from safeguards import (
+    blocked,
+    private_channel,
+    private,
+    private_record,
+    spoiler,
+    secret,
+    safe_record,
+    unsafe,
+)
 from routing import understand
 from retrieval import hybrid
 from weakref import WeakValueDictionary
@@ -23,7 +32,7 @@ def access(i, rows, member):
         channel = i.guild.get_channel(row["channel_id"])
         if not (
             isinstance(channel, discord.TextChannel)
-            and not SECRET.search(channel.name)
+            and not blocked(channel.id, channel.name)
             and i.guild.me
             and user_can_read(channel, member)
             and user_can_read(channel, i.guild.me)
@@ -44,7 +53,14 @@ def render(guild_id, rows, claims):
                 refs[n] = len(refs) + 1
             url = f"https://discord.com/channels/{guild_id}/{int(row['channel_id'])}/{int(row['message_id'])}"
             marks.append(f"[{refs[n]}]({url})")
-        line = discord.utils.escape_markdown(sentence) + " " + " ".join(marks)
+        hide = private(sentence) or any(
+            private_record(rows[n - 1]) or rows[n - 1].get("hide") for n in ids
+        )
+        line = (
+            (spoiler(sentence) if hide else discord.utils.escape_markdown(sentence))
+            + " "
+            + " ".join(marks)
+        )
         if sum(map(len, lines)) + len(line) > 3900:
             break
         lines.append(line)
@@ -76,6 +92,16 @@ async def server_answer(
             state,
             [],
         )
+    for row in rows:
+        channel = i.guild.get_channel(row["channel_id"])
+        if private_channel(channel.id, channel.name):
+            row["hide"] = True
+    if plan["topic"] == "schedule" or private(question):
+        for row in rows:
+            row["hide"] = True
+    protected = any(private_record(r) or r.get("hide") for r in rows)
+    if protected:
+        local_only = True
     if all(row["kind"] == "attachment" for row in rows):
         links = [
             (f"I found the filename “{row['filename'][:180]}”.", [n])
@@ -105,8 +131,10 @@ async def server_answer(
     if isinstance(claims, tuple):
         verified, guidance = claims
         body = render(i.guild_id, rows, verified)
-        appendix = "\n\n**General guidance**\n" + discord.utils.escape_markdown(
-            guidance
+        appendix = "\n\n**General guidance**\n" + (
+            spoiler(guidance)
+            if private(guidance)
+            else discord.utils.escape_markdown(guidance)
         )
         return body + (appendix if len(body + appendix) <= 4050 else ""), plan, rows
     if claims is None:
@@ -116,7 +144,7 @@ async def server_answer(
             if row.get("neighbour"):
                 continue
             body = preview(ai_answer.record(row, n)["text"], set(plan["terms"]), 150)
-            if ai_answer.prose(body):
+            if ai_answer.prose(body) or protected:
                 what = "File" if row["kind"] == "attachment" else "Post"
                 claims.append(
                     (
@@ -149,6 +177,24 @@ async def respond(i, question, follow, limit, mode="auto"):
                 ephemeral=True,
             )
             return
+        origin = getattr(i, "channel", None)
+        origin_id = getattr(i, "channel_id", None)
+        origin_name = getattr(origin, "name", "")
+        if blocked(origin_id, origin_name):
+            await i.followup.send(
+                "Use this command in a channel where CrumbIndex is enabled.",
+                ephemeral=True,
+            )
+            return
+        sensitive_question = private(question) or private_channel(
+            origin_id, origin_name
+        )
+        if sensitive_question and mode == "general":
+            await i.followup.send(
+                "This looks private. Please use Archive only or ask a general question without personal details.",
+                ephemeral=True,
+            )
+            return
         local_only = mode == "archive"
         initial = classify(question) if mode == "auto" else Route(mode)
         state = {} if initial.kind == "social" else await context(key)
@@ -163,12 +209,28 @@ async def respond(i, question, follow, limit, mode="auto"):
         turns = [
             t
             for t in turns
-            if not unsafe(t["question"]) and not SECRET.search(t["answer"])
+            if not unsafe(t["question"])
+            and not secret(t["answer"])
+            and not private(t["question"])
+            and not private(t["answer"])
         ]
         for topic in [state, *state.get("recent", [])]:
-            if "terms" in topic and unsafe(" ".join(topic["terms"])):
+            if "terms" in topic and (
+                unsafe(" ".join(topic["terms"]))
+                or private(" ".join(topic["terms"]))
+                and topic.get("topic") != "schedule"
+            ):
                 topic["terms"] = []
-        if local_only:
+        if (
+            local_only
+            or sensitive_question
+            or (
+                mode == "auto"
+                and last == "server"
+                and state.get("topic") == "schedule"
+                and classify(question, last, follow).follow
+            )
+        ):
             route, hints, mixed = (
                 Route("server", follow or classify(question, last).follow),
                 [],
@@ -206,7 +268,7 @@ async def respond(i, question, follow, limit, mode="auto"):
                 limit,
                 hints,
                 mixed,
-                local_only=local_only,
+                local_only=local_only or sensitive_question,
             )
             save = bool(rows)
             if mixed and answer == NO_EVIDENCE:
@@ -236,12 +298,22 @@ async def respond(i, question, follow, limit, mode="auto"):
             if not member or not access(i, rows, member):
                 answer = "I couldn't reconfirm your access. Please ask again."
                 save = False
+        if secret(answer):
+            answer = "I withheld a result that may contain credentials."
+            save = False
+        if not rows and private(answer):
+            answer = spoiler(answer[:1800])
+            save = False
+        if sensitive_question and (
+            state.get("topic") != "schedule" or private_channel(origin_id, origin_name)
+        ):
+            save = False
         if save:
             # Archive text never enters persistent conversation history.
             turns.append(
                 dict(
                     kind=route.kind,
-                    question=question[:900],
+                    question="Schedule" if sensitive_question else question[:900],
                     answer=answer[:1200] if route.kind == "general" else "",
                 )
             )

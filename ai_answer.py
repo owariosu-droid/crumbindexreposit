@@ -8,7 +8,7 @@ import os
 import re
 import aiohttp
 from dotenv import load_dotenv
-from safeguards import SECRET, INJECTION
+from safeguards import secret, INJECTION, private, private_record, safe_record
 
 load_dotenv()
 MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b").strip()
@@ -132,14 +132,20 @@ async def request(base, model, messages, grounded, schema):
     payload = {
         "model": model,
         "stream": False,
-        "keep_alive": "5m" if base == BASE else "60s",
+        "keep_alive": "2m" if base == BASE else "30s",
         "options": {
             "temperature": 0 if grounded else 0.3,
-            "num_predict": 700 if base == BASE else 340,
+            "num_predict": (
+                96
+                if schema and "lookup" in schema["properties"]
+                else (540 if grounded else 360) if base == BASE else 256
+            ),
             "num_ctx": 4096,
         },
         "messages": messages,
     }
+    if base == LOCAL:
+        payload["options"]["num_thread"] = 2
     if grounded:
         payload["format"] = schema or FORMAT
     if model.lower().startswith("qwen3"):
@@ -193,7 +199,7 @@ async def general(question, turns):
     if (
         isinstance(result, str)
         and result.strip()
-        and not SECRET.search(result)
+        and not secret(result)
         and not INJECTION.search(result)
         and len(result) <= 3450
         and not re.search(
@@ -229,7 +235,7 @@ def parse_claims(raw, records):
             if (
                 not prose(sentence)
                 or len(sentence) > 420
-                or SECRET.search(sentence)
+                or secret(sentence)
                 or INJECTION.search(sentence)
             ):
                 return []
@@ -266,6 +272,8 @@ def parse_claims(raw, records):
 
 
 async def summarize(question, state, rows, prior="", *, mixed=False, conversation=()):
+    if any(private_record(r) or not safe_record(r) for r in rows):
+        return None
     records = [record(row, n) for n, row in enumerate(rows, 1)]
     data = dict(
         question=question[:900],
@@ -299,7 +307,7 @@ async def summarize(question, state, rows, prior="", *, mixed=False, conversatio
             if (
                 prose(advice)
                 and len(advice) <= 720
-                and not SECRET.search(advice)
+                and not secret(advice)
                 and not INJECTION.search(advice)
             ):
                 return claims, advice
@@ -348,7 +356,7 @@ async def plan_query(question, turns):
             " ".join(
                 t
                 for t in plan["terms"][:6]
-                if isinstance(t, str) and len(t) <= 40 and not SECRET.search(t)
+                if isinstance(t, str) and len(t) <= 40 and not secret(t)
             )
         )[:6]
         return plan

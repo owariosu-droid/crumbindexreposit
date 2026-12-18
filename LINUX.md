@@ -119,8 +119,26 @@ cd ~/services/crumbindex
 .venv/bin/python vectors.py
 ```
 
-Backfill processes configured guilds, including private indexed channels. It can be interrupted and resumed. Retrieval checks current permissions and content hashes. Removed or edited posts cannot match their stale vectors. Unused cache entries may remain on disk. Subsequent archive queries can refresh up to 32 eligible messages in the background. Embeddings cover message text only, up to 1,600 characters per post. If the M5 is offline or the embed model is missing, keyword and synonym matching continue. Remove OLLAMA_EMBED_MODEL and restart to disable.
+Backfill processes configured guilds, including private indexed channels. It can be interrupted and resumed. Retrieval checks current permissions and content hashes. Removed or edited posts cannot match their stale vectors. Unused cache entries may remain on disk. Subsequent archive queries can refresh up to 16 eligible messages per server every five minutes in the background. Embeddings cover message text only, up to 1,600 characters per post. If the M5 is offline or the embed model is missing, keyword and synonym matching continue. Remove OLLAMA_EMBED_MODEL and restart to disable.
 
 ## Safety and limits
 
 Likely secrets, credential channels and common injection patterns are filtered. This is best effort. Restrict bot access to sensitive channels in Discord, rotate exposed credentials and never commit .env or database backups. Existing archived text is unchanged. Old messages deleted while the bot was offline can remain in the index. Guidance is model knowledge. Linked posts support archive claims, but a quote match cannot prove interpretation or policy authority.
+
+## Privacy and resource settings
+
+[Copy this short member guide into Discord](SERVER-GUIDE.md). Apply the update first.
+
+Keep the bot out of channels that store credentials. In Discord deny the bot View Channel there and avoid giving it Administrator. For an additional filter, enable Developer Mode in Discord settings, right-click each channel and copy its ID. In the Linux checkout edit .env and restart crumbindex. Example IDs below are placeholders. Enter comma-separated numeric IDs without quotes. Omit unused settings.
+
+```ini
+CRUMB_EXCLUDE_CHANNELS=111111111111111111,222222222222222222
+CRUMB_PRIVATE_CHANNELS=333333333333333333
+```
+
+- Excluded channels are skipped for new indexing, archive answers, direct searches and embedding generation. Exclusion wins if listed in both places. Use the text channel ID, not a category ID.
+- Private channel posts stay in SQLite. The bot uses short spoiler previews instead of passing those records to the model. In a private channel a question uses local lookup only. In a normal channel the AI planner may see your question before a private source matches. Use Archive only if you want to avoid model calls for the question.
+- Detected personal details, schedules and text marked confidential or with Discord spoilers receive similar display protection. Credential-like content is filtered more strictly and can cause an entire post and its attachment metadata to be skipped. Recognition is heuristic. Spoilers can be opened, copied or shown in notifications. They do not encrypt data or replace Discord permissions.
+- Updating does not scrub old databases, backups, vectors or conversation history. Protect the host, rotate exposed credentials and review backups separately. Use /forget to clear your saved conversations. Stop the service before making a complete backup. Keep the directory private and never commit .env, SQLite files or backup copies.
+- On the Air, use Archive only or /search for the least AI work. Embeddings and the Linux fallback remain opt-in. Automatic embedding refresh now schedules at most one batch of 16 per active guild per five minutes per process. Explicit vectors.py backfill still runs through the full eligible archive. Avoid running full backfill and /index_server together. Search reuses permissions only within a single request, then rechecks access before delivery.
+- To check the update safely, post a fictional example like “Confidential: test printer moved to Room Blue” in an authorized test channel. Search for “Room Blue” and verify the spoiler. Test with a second user who cannot read the channel. They should receive no result from that post. Never use a real credential to test.

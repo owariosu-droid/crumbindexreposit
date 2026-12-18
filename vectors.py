@@ -10,7 +10,7 @@ import aiohttp
 import aiosqlite
 import ai_answer
 import memory
-from safeguards import unsafe, SECRET
+from safeguards import unsafe, blocked, private, PRIVATE
 
 MODEL = os.getenv("OLLAMA_EMBED_MODEL", "").strip()
 DDL = """CREATE TABLE IF NOT EXISTS crumb_vectors(
@@ -94,10 +94,13 @@ async def refresh(guild, channels=None, batches=None):
             todo = [
                 (mid, text)
                 for mid, cid, text, h, channel in page
-                if not SECRET.search(channel)
-                and (channels is None or cid in channels)
-                and not unsafe(text)
+                if (channels is None or cid in channels)
+                and not blocked(cid, channel)
+                and cid not in PRIVATE
                 and digest(text) != h
+                and not private(channel)
+                and not private(text)
+                and not unsafe(text)
             ]
             for start in range(0, len(todo), 16):
                 batch = todo[start : start + 16]
@@ -132,7 +135,12 @@ def nearest(guild, channels, q):
           WHERE v.guild=? AND v.model=?""",
             (guild, MODEL),
         ):
-            if cid not in channels or len(blob) != len(q) * 4 or digest(text) != h:
+            if (
+                cid not in channels
+                or cid in PRIVATE
+                or len(blob) != len(q) * 4
+                or digest(text) != h
+            ):
                 continue
             score = sum(x * y for x, y in zip(q, array("f", blob)))
             if 0.60 <= score <= 1.001:
@@ -141,22 +149,38 @@ def nearest(guild, channels, q):
 
 
 _tasks = set()
+_next_refresh = {}
+_busy = asyncio.Lock()
 
 
 async def warm(guild, channels):
     try:
-        await refresh(guild, channels, batches=2)
+        await refresh(guild, channels, batches=1)
     except (sqlite3.Error, RuntimeError):
         pass
 
 
 async def lookup(guild, channels, question):
-    if not MODEL or not channels:
+    if (
+        not MODEL
+        or not channels
+        or private(question)
+        or unsafe(question)
+        or _busy.locked()
+        or ai_answer.slot.locked()
+    ):
         return {}
+    async with _busy:
+        return await _lookup(guild, channels, question)
+
+
+async def _lookup(guild, channels, question):
     values = await embed([question], query=True)
     if not values:
         return {}
-    if not _tasks:
+    now = asyncio.get_running_loop().time()
+    if not _tasks and now >= _next_refresh.get(guild, 0):
+        _next_refresh[guild] = now + 300
         task = asyncio.create_task(warm(guild, channels))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)

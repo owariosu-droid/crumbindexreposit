@@ -3,7 +3,7 @@
 import discord
 import re
 from search_engine import tokenize
-from safeguards import SECRET
+from safeguards import private, private_record, spoiler, safe_record
 
 
 def preview(text, terms, length=125):
@@ -24,14 +24,14 @@ def preview(text, terms, length=125):
 
 
 def search_embed(guild_id, query, matches):
-    title = (
-        "Search results"
-        if SECRET.search(query)
-        else discord.utils.escape_markdown(query[:80])
-    )
+    title = "Search results"
     embed = discord.Embed(title=title, color=discord.Color.blurple())
     blocks = []
+    terms = set(tokenize(query))
+    hide_query = private(query)
     for row in matches:
+        if not safe_record(row):
+            continue
         channel = discord.utils.escape_markdown(row["channel_name"])[:34]
         url = f"https://discord.com/channels/{guild_id}/{row['channel_id']}/{row['message_id']}"
         text = (
@@ -39,10 +39,14 @@ def search_embed(guild_id, query, matches):
             if row["kind"] == "attachment"
             else row["snippet"]
         )
-        line = discord.utils.escape_markdown(preview(text, set(tokenize(query))))[:155]
         author = discord.utils.escape_markdown(row["author_name"])[:22]
-        blocks.append(
-            f"{line}\n[Open]({url}) · {channel} · {author} · {row['created_at']:%b %d, %Y}"
-        )
+        if hide_query or private_record(row):
+            line = spoiler(preview(text, terms, 115))
+            blocks.append(f"{line}\n[Open source]({url})")
+        else:
+            line = discord.utils.escape_markdown(preview(text, terms))[:155]
+            blocks.append(
+                f"{line}\n[Open]({url}) · {channel} · {author} · {row['created_at']:%b %d, %Y}"
+            )
     embed.description = "\n\n".join(blocks)
     return embed

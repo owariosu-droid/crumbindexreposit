@@ -1,4 +1,6 @@
 from presentation import search_embed
+from safeguards import unsafe, blocked, private_channel
+from retrieval import visible
 import os
 from typing import Literal, Optional
 
@@ -12,12 +14,11 @@ import assistant
 from modes import AnswerChoice, PROMPT
 from database import (
     init_database,
-    indexed_message_count,
-    indexed_attachment_count,
+    counts,
     upsert_message,
     delete_indexed_message,
 )
-from indexer import index_server_history, sync_missed_messages
+from indexer import bot_can_read, index_server_history, sync_missed_messages
 from search_engine import search_messages
 
 
@@ -95,6 +96,8 @@ class WorkAssistantBot(commands.Bot):
 
 bot = WorkAssistantBot(
     command_prefix="!",
+    max_messages=150,
+    allowed_mentions=discord.AllowedMentions.none(),
     intents=intents,
 )
 
@@ -179,6 +182,9 @@ async def on_message(message: discord.Message):
     if message.guild.id not in GUILD_IDS:
         return
 
+    if (message.author.bot or not isinstance(message.channel, discord.TextChannel)
+            or not bot_can_read(message.channel)):
+        return
     await upsert_message(
         message,
         message.guild.id,
@@ -196,6 +202,8 @@ async def on_message_edit(
     if after.guild.id not in GUILD_IDS:
         return
 
+    if not isinstance(after.channel, discord.TextChannel) or not bot_can_read(after.channel):
+        return
     await upsert_message(
         after,
         after.guild.id,
@@ -203,18 +211,33 @@ async def on_message_edit(
 
 
 @bot.event
-async def on_message_delete(
-    message: discord.Message,
-):
-    if message.guild is None:
+async def on_raw_message_edit(payload):
+    if payload.guild_id not in GUILD_IDS or payload.cached_message is not None:
         return
-
-    if message.guild.id not in GUILD_IDS:
+    if not {"content", "attachments"}.intersection(payload.data):
         return
+    channel=bot.get_channel(payload.channel_id)
+    if not isinstance(channel,discord.TextChannel) or not bot_can_read(channel):
+        return
+    # Do not retain an old version if Discord cannot provide the updated post.
+    try:
+        latest=await channel.fetch_message(payload.message_id)
+    except discord.HTTPException:
+        await delete_indexed_message(payload.message_id)
+        return
+    await upsert_message(latest,payload.guild_id)
 
-    await delete_indexed_message(
-        message.id
-    )
+
+@bot.event
+async def on_raw_message_delete(payload):
+    if payload.guild_id in GUILD_IDS:
+        await delete_indexed_message(payload.message_id)
+
+
+@bot.event
+async def on_raw_bulk_message_delete(payload):
+    if payload.guild_id in GUILD_IDS:
+        await delete_indexed_message(*payload.message_ids)
 
 
 @bot.tree.command(
@@ -227,8 +250,8 @@ async def assistant_status(
     if await reject_unconfigured_server(interaction):
         return
 
-    messages = await indexed_message_count()
-    attachments = await indexed_attachment_count()
+    await interaction.response.defer(ephemeral=True,thinking=True)
+    messages,attachments=await counts(interaction.guild_id,visible(interaction))
 
     embed = discord.Embed(
         title="🍞 Crumbindex",
@@ -261,7 +284,7 @@ async def assistant_status(
         )
     )
 
-    await interaction.response.send_message(
+    await interaction.followup.send(
         embed=embed,
         ephemeral=True,
     )
@@ -299,8 +322,7 @@ async def index_server(
         limit,
     )
 
-    total_messages = await indexed_message_count()
-    total_attachments = await indexed_attachment_count()
+    total_messages,total_attachments=await counts(interaction.guild_id,visible(interaction))
 
     embed = discord.Embed(
         title="📚 Index Complete",
@@ -397,6 +419,10 @@ async def search(
             )
             return
 
+    if unsafe(query) or blocked(interaction.channel_id,getattr(interaction.channel,"name","")):
+        await interaction.response.send_message("I can’t search for credentials. Ask an authorized administrator for access help.",ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True,thinking=True)
     matches = await search_messages(
         guild=interaction.guild,
         member=interaction.user,
@@ -414,14 +440,23 @@ async def search(
             color=discord.Color.orange(),
         )
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=embed,
             ephemeral=True,
         )
         return
 
+    try:
+        current=await interaction.guild.fetch_member(interaction.user.id)
+    except discord.HTTPException:
+        current=None
+    if not current or not assistant.access(interaction,matches,current):
+        await interaction.followup.send("I couldn't reconfirm your permissions.",ephemeral=True)
+        return
+    if private_channel(interaction.channel_id,getattr(interaction.channel,"name","")):
+        for match in matches:match["hide"]=True
     embed = search_embed(interaction.guild_id, query, matches)
-    await interaction.response.send_message(
+    await interaction.followup.send(
         embed=embed,
         ephemeral=True,
     )
@@ -465,6 +500,9 @@ async def ask(
         )
         return
 
+    if unsafe(question) or blocked(interaction.channel_id,getattr(interaction.channel,"name","")):
+        await interaction.response.send_message("This channel or request is restricted. Please ask an administrator for access help.",ephemeral=True)
+        return
     if mode is None:
         await interaction.response.send_message(
             PROMPT, ephemeral=True,
@@ -494,7 +532,7 @@ async def app_command_error(
             "to run that command."
         )
     else:
-        print(f"Command error: {error}")
+        print(f"Command failed ({type(error).__name__})")
         message = (
             "Something went wrong while running that command."
         )

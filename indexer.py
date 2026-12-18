@@ -1,3 +1,4 @@
+from safeguards import blocked
 import discord
 
 from database import (
@@ -11,7 +12,7 @@ from database import (
 def bot_can_read(channel: discord.TextChannel) -> bool:
     me = channel.guild.me
 
-    if me is None:
+    if me is None or blocked(channel.id,channel.name):
         return False
 
     perms = channel.permissions_for(me)

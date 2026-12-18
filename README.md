@@ -1,5 +1,7 @@
 # CrumbIndex
 
+[Copy the Discord member guide](SERVER-GUIDE.md) · [Privacy and performance settings](LINUX.md#privacy-and-resource-settings)
+
 [Linux deployment, optional CPU fallback and embedding setup](LINUX.md)
 
 With no mode specified, /ask presents two private buttons. **AI + archive** uses auto mode. **Archive only** stays in SQLite with isolated history and no model calls. See the Linux guide for private SSH socket setup.

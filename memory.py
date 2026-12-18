@@ -1,3 +1,5 @@
+from safeguards import blocked, unsafe
+
 """Local topic memory and author-specific timeline retrieval."""
 
 import re
@@ -78,7 +80,10 @@ async def timeline(i, topic, terms, offset, count):
     visible = {
         c.id: c
         for c in i.guild.text_channels
-        if user_can_read(c, i.user) and user_can_read(c, i.guild.me)
+        if i.guild.me
+        and not blocked(c.id, c.name)
+        and user_can_read(c, i.user)
+        and user_can_read(c, i.guild.me)
     }
     results = []
     last = None
@@ -94,6 +99,8 @@ async def timeline(i, topic, terms, offset, count):
                 if not channel:
                     continue
                 text = row["content"]
+                if unsafe(text):
+                    continue
                 if topic == "schedule":
                     if not schedule_post(text, channel.name):
                         continue

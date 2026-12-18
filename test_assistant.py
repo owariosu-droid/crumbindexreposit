@@ -403,6 +403,116 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.i.response.defer.call_args.kwargs["ephemeral"])
         self.assertIsNone(view.question)
 
+    async def test_spoiler_containment_and_no_generation(self):
+        from presentation import search_embed
+
+        await self.insert(
+            [(1, 3, "Confidential: backups || @everyone test@example.org")]
+        )
+        result = await self.ask("our backups")
+        self.assertEqual(result.count("||"), 2)
+        self.assertTrue(result.startswith("||"))
+        self.assertIn("|| [1]", result)
+        self.assertNotIn("@everyone", result)
+        self.chat.assert_not_awaited()
+        rows = await assistant.search_messages(self.i.guild, self.member, "backups")
+        out = search_embed(1, "test@example.org", rows)
+        self.assertNotIn("@", out.title)
+        self.assertEqual(out.description.count("||"), 2)
+        self.assertNotIn("test@example.org", str(await memory.context(self.key)))
+
+    async def test_schedule_private_followup(self):
+        await self.insert([(1, 3, "Mon 9-5"), (2, 3, "Tuesday 1-6")])
+        result = await self.ask("What is my schedule?")
+        self.assertIn("||", result)
+        self.assertIn("Tuesday", result)
+        result = await self.ask("before that?")
+        self.assertIn("Mon 9-5", result)
+        self.assertIn("||", result)
+        self.chat.assert_not_called()
+
+    async def test_deny_private_channels(self):
+        import safeguards
+        from presentation import search_embed
+
+        await self.seed()
+        with patch.object(safeguards, "PRIVATE", {3}):
+            self.assertIn("||", await self.ask("our backups"))
+            self.chat.assert_not_awaited()
+        with patch.object(safeguards, "EXCLUDED", {3}):
+            self.assertFalse(
+                await assistant.search_messages(self.i.guild, self.member, "backups")
+            )
+            self.assertEqual(await self.ask("our backups"), assistant.NO_EVIDENCE)
+            self.chat.assert_not_awaited()
+
+    async def test_secrets_never_indexed_and_edits(self):
+        from datetime import datetime
+        from safeguards import secret
+
+        for value in [
+            "pa\u200bssword: fake",
+            "API_KEY=example",
+            "PW: dummy",
+            "Authorization: Bearer example",
+            "pin=1234",
+        ]:
+            self.assertTrue(secret(value), value)
+        a = NS(
+            id=10,
+            filename="file.txt",
+            content_type="text/plain",
+            size=4,
+            url="private URL",
+        )
+        msg = NS(
+            author=NS(bot=False, id=7, display_name="A"),
+            channel=self.i.guild.get_channel(3),
+            guild=self.i.guild,
+            content="notes",
+            id=8,
+            created_at=datetime.now(),
+            jump_url="test",
+            attachments=[a],
+        )
+        await database.upsert_message(msg, 1)
+        self.assertEqual(await database.counts(1, [3]), (1, 1))
+        self.assertEqual(await database.counts(2, [3]), (0, 0))
+        self.assertEqual(await database.counts(1, [4]), (0, 0))
+        msg.content = "Password: example"
+        await database.upsert_message(msg, 1)
+        self.assertEqual(await database.counts(1, [3]), (0, 0))
+        msg.content = "new text"
+        a.filename = "credentials.txt"
+        self.assertIsNone(database.message_row(msg))
+        self.assertEqual(database.attachment_rows(msg), [])
+
+    async def test_private_vectors(self):
+        import vectors
+
+        await self.insert(
+            [
+                (1, 3, "Confidential: staffing"),
+                (2, 3, "a@example.org"),
+                (3, 3, "PW: example"),
+            ]
+        )
+        with patch.object(vectors, "embed") as model:
+            self.assertEqual(await vectors.refresh(1, {3}), 0)
+            model.assert_not_awaited()
+
+    async def test_general_mode_does_not_query_private_info(self):
+        with patch.object(assistant, "search_messages", side_effect=AssertionError):
+            await assistant.respond(self.i, "my schedule", False, 4, "general")
+            self.assertTrue(self.i.followup.send.call_args.kwargs["ephemeral"])
+            self.chat.assert_not_called()
+
+    async def test_private_generated_text_is_not_saved(self):
+        self.chat.return_value = "Ask example@example.org."
+        answer = await self.ask("Explain Linux")
+        self.assertTrue(answer.startswith("||"))
+        self.assertFalse(await memory.context(self.key))
+
 
 if __name__ == "__main__":
     unittest.main()
