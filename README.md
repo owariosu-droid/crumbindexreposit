@@ -2,6 +2,27 @@
 
 Keep the existing Discord application, token, server installation and permissions. Only one copy should run. The following uses the same Mac and default database filename. For a new Mac, transfer the stopped bot's .env and SQLite backup privately first.
 
+## Two Macs
+
+Run the bot, Python tests and SQLite on the Air. Run only Ollama on the M5. Use llama3.2:3b initially. Skip Ollama installation and model commands on the Air.
+
+1. On the M5, open Ollama with cloud and network exposure disabled. Enable Remote Login in System Settings → General → Sharing for your account only. This enables SSH access to the Mac. Leave full disk access off. Run the following to display the tunnel command and the SSH host fingerprint.
+
+```sh
+echo "bash tunnel.sh $(whoami)@$(scutil --get LocalHostName).local"
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+2. On the Air, follow the preparation steps below through both Python tests. In the cloned folder run the tunnel command printed on the M5. Verify the ED25519 fingerprint before accepting. Enter your M5 login password only at the SSH prompt. Leave this Terminal open. The tunnel retries on disconnect and may need the password again. If the port is occupied, stop and identify the listener before using the bot.
+3. In another Air Terminal run the following before switching bots.
+
+```sh
+cd "$HOME/crumbindexreposit"
+curl --noproxy '*' -fsS http://127.0.0.1:11434/api/tags
+```
+
+Confirm llama3.2:3b appears. Continue with **Switch once** below on the Air. Set OLLAMA_MODEL=llama3.2:3b. The M5 receives questions and matched excerpts through SSH. If the M5 sleeps the Air falls back to excerpts. Shared Wi-Fi may block device-to-device traffic. Never expose Ollama to the network. To retire this setup stop the tunnel with Control-C and turn off Remote Login if unused.
+
 ## Prepare while the old bot runs
 
 Install Python 3.11 or 3.12 and [Ollama](https://ollama.com/download/mac) if supported. In Ollama settings disable cloud features and keep network exposure off. Open Ollama. In Terminal use a fresh folder.
