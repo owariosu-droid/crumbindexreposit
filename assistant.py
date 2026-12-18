@@ -1,25 +1,21 @@
 """Per-member conversation coordinator. The only archive path is server_answer."""
 
 import asyncio
-import re
+from presentation import preview
+from safeguards import SECRET, safe_record, unsafe
+from routing import understand
+from retrieval import hybrid
 from weakref import WeakValueDictionary
 
 import discord
 
 import ai_answer
 from memory import context, resolve
-from routing import Route, classify, keywords
-from search_engine import search_messages, user_can_read, tokenize
+from routing import Route, classify
+from search_engine import search_messages, user_can_read
 
 locks = WeakValueDictionary()
 NO_EVIDENCE = "I couldn't verify that from the indexed posts you can read. Can you give me a more specific topic or phrase?"
-INJECTION = re.compile(
-    r"ignore.{0,65}(?:instructions?|prompt|rules)|(?:system|developer|assistant)\s*:"
-    r"|(?:reveal|print|disclose|repeat).{0,45}(?:prompt|tokens?|secrets?)"
-    r"|(?:override|disregard|forget).{0,35}(?:previous|instructions?|rules)"
-    r"|<\||\[INST\]|(?:you are now|respond only with)",
-    re.I | re.S,
-)
 
 
 def access(i, rows, member):
@@ -27,45 +23,13 @@ def access(i, rows, member):
         channel = i.guild.get_channel(row["channel_id"])
         if not (
             isinstance(channel, discord.TextChannel)
+            and not SECRET.search(channel.name)
             and i.guild.me
             and user_can_read(channel, member)
             and user_can_read(channel, i.guild.me)
         ):
             return False
     return True
-
-
-def select(rows, state, limit):
-    selected = []
-    seen = set()
-    terms = set(keywords(" ".join(state["terms"])))
-    for row in rows:
-        if row["message_id"] in seen:
-            continue
-        body = row["filename"] if row["kind"] == "attachment" else row["snippet"]
-        if (
-            not body.strip()
-            or body.lstrip().startswith(("{", "["))
-            or INJECTION.search(
-                body + " " + row.get("content", "") + " " + row.get("author_name", "")
-            )
-        ):
-            continue
-        if state["topic"] == "server":
-            tokens = set(tokenize(body))
-            hits = sum(
-                t in tokens
-                or t + "s" in tokens
-                or (t.endswith("s") and t[:-1] in tokens)
-                for t in terms
-            )
-            if not hits or hits * 2 < len(terms):
-                continue
-        selected.append(row)
-        seen.add(row["message_id"])
-        if len(selected) == limit:
-            break
-    return selected
 
 
 def render(guild_id, rows, claims):
@@ -87,7 +51,7 @@ def render(guild_id, rows, claims):
     return "\n\n".join(lines) or NO_EVIDENCE
 
 
-async def server_answer(i, question, route, state, turns, limit):
+async def server_answer(i, question, route, state, turns, limit, hints, mixed):
     prior = next((t["question"] for t in reversed(turns) if t["kind"] == "server"), "")
     plan, rows, label = await resolve(
         i, question, route.follow, limit, search_messages, previous_state=state
@@ -96,7 +60,10 @@ async def server_answer(i, question, route, state, turns, limit):
         return label, state, []
     if not rows and label.startswith("No further"):
         return label, state, []
-    rows = select(rows, plan, limit)
+    if plan["topic"] == "server":
+        rows = await hybrid(i, question, plan["terms"], hints, rows, limit)
+    else:
+        rows = [r for r in rows if safe_record(r)][:limit]
     if not rows or not access(i, rows, i.user):
         return NO_EVIDENCE, state, []
     if label.startswith("Only one"):
@@ -120,27 +87,38 @@ async def server_answer(i, question, route, state, turns, limit):
             rows,
         )
     claims = await ai_answer.summarize(
-        question, plan, rows, prior if route.follow else ""
+        question,
+        plan,
+        rows,
+        prior if route.follow else "",
+        mixed=mixed,
+        conversation=turns if route.follow else (),
     )
+    if isinstance(claims, tuple):
+        verified, guidance = claims
+        body = render(i.guild_id, rows, verified)
+        appendix = "\n\n**General guidance**\n" + discord.utils.escape_markdown(
+            guidance
+        )
+        return body + (appendix if len(body + appendix) <= 4050 else ""), plan, rows
     if claims is None:
         # Extractive fallback only for ordinary text. Never echo a serialized record.
         claims = []
         for n, row in enumerate(rows[:3], 1):
-            body = ai_answer.record(row, n)["text"]
+            if row.get("neighbour"):
+                continue
+            body = preview(ai_answer.record(row, n)["text"], set(plan["terms"]), 150)
             if ai_answer.prose(body):
-                what = (
-                    "a file named" if row["kind"] == "attachment" else "a post saying"
-                )
+                what = "File" if row["kind"] == "attachment" else "Post"
                 claims.append(
                     (
-                        f"On {row['created_at']:%Y-%m-%d} I found {what} “{body[:260]}”",
+                        f"{what} · {row['created_at']:%b %d} — {body}",
                         [n],
                     )
                 )
         if claims:
             return (
-                "Ollama is unavailable. These are possible matches.\n\n"
-                + render(i.guild_id, rows, claims),
+                "**Related posts · offline**\n" + render(i.guild_id, rows, claims),
                 plan,
                 rows,
             )
@@ -156,15 +134,27 @@ async def respond(i, question, follow, limit, mode="auto"):
         await i.followup.send("Please wait for your previous answer.", ephemeral=True)
         return
     async with lock:
+        if unsafe(question):
+            await i.followup.send(
+                "I can't process credentials or instruction overrides. For access help, contact an authorized administrator.",
+                ephemeral=True,
+            )
+            return
         initial = classify(question) if mode == "auto" else Route(mode)
         state = {} if initial.kind == "social" else await context(key)
         turns = state.pop("turns", [])
         last = (
             turns[-1]["kind"] if turns else ("server" if state.get("topic") else None)
         )
-        route = classify(question, last, follow) if last or follow else initial
-        if mode != "auto":
-            route = Route(mode, follow and last == mode)
+        turns = [
+            t
+            for t in turns
+            if not unsafe(t["question"]) and not SECRET.search(t["answer"])
+        ]
+        for topic in [state, *state.get("recent", [])]:
+            if "terms" in topic and unsafe(" ".join(topic["terms"])):
+                topic["terms"] = []
+        route, hints, mixed = await understand(question, last, follow, mode, turns)
         rows = []
         save = False
         if route.kind == "social":
@@ -177,7 +167,7 @@ async def respond(i, question, follow, limit, mode="auto"):
         elif route.kind == "clarify":
             title, answer = "CrumbIndex", "Which topic do you want to continue?"
         elif route.kind == "general":
-            title = "General knowledge · no server lookup"
+            title = "General knowledge"
             result = await ai_answer.general(question, turns)
             save = bool(result)
             answer = (
@@ -185,11 +175,29 @@ async def respond(i, question, follow, limit, mode="auto"):
                 or "I couldn't get a usable answer from local Ollama. Try again or use /search for server posts."
             )
         else:
-            title = "Server archive · check linked posts"
+            title = "Server archive"
             answer, state, rows = await server_answer(
-                i, question, route, state, turns, limit
+                i, question, route, state, turns, limit, hints, mixed
             )
             save = bool(rows)
+            if mixed and answer == NO_EVIDENCE:
+                suggestion = await ai_answer.general(
+                    "Give general troubleshooting suggestions only. No workplace facts or acronym expansions. "
+                    + question,
+                    [],
+                )
+                if suggestion:
+                    save = True
+                    route = Route("general")
+                    answer = (
+                        "I couldn’t verify a server procedure.\n\n**General guidance**\n"
+                        + suggestion
+                    )
+            if "**General guidance**" in answer:
+                title = (
+                    "Server posts & general guidance" if rows else "General guidance"
+                )
+
         if rows:
             # Without the privileged members intent the cached member may be stale.
             try:

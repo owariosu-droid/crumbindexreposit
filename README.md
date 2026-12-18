@@ -1,5 +1,11 @@
 # CrumbIndex
 
+[Linux deployment, optional CPU fallback and embedding setup](LINUX.md)
+
+**Auto mode** can combine linked server claims and separately labeled general guidance. It uses local routing rules and an Ollama planning request for ambiguous workplace questions. Ranking considers whole words, phrases, term rarity, related vocabulary and optional local embeddings. Up to two messages within four minutes of each of the top three hits in the same channel can provide discussion context. The source limit still applies. Model hints cannot change access checks. Personal timelines retain author and date constraints.
+
+**Search** shows three compact previews by default. Use the results option for up to ten. It runs without a model and filters likely credentials.
+
 ## Conversational commands
 
 - **/ask** automatically chooses a greeting, general Ollama conversation or a server lookup. Try “How does SSH forwarding work?” followed by “Can you show a Linux example?” General answers use model knowledge and recent conversation, without searching the server.
@@ -89,4 +95,4 @@ Keep the Mac awake and Terminal running. Wait for slash command sync. Try /assis
 
 ## Ollama and privacy
 
-The bot uses only the existing loopback Ollama endpoint, including over the SSH tunnel. Disable Ollama cloud features and use a local model with JSON schema support. General requests include recent general turns. Server requests include the current question, relevant prior question, topic and selected accessible records. The model never browses the web. Discord connectivity remains required. If Ollama is busy or unreachable, general questions get an availability notice and archive requests can return short attributed excerpts. Invalid model evidence is withheld.
+The bot uses only the existing loopback Ollama endpoint, including over the SSH tunnel. Disable Ollama cloud features and use a local model with JSON schema support. General requests include recent general turns. Server requests include the current question, topic, selected accessible records and bounded follow-up context. Optional embeddings and Linux failover are described in the Linux guide. The model never browses the web. Discord connectivity remains required. If Ollama is busy or unreachable, general questions get an availability notice and archive requests can return short attributed excerpts. Invalid model evidence is withheld.

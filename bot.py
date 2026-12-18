@@ -1,3 +1,4 @@
+from presentation import search_embed
 import os
 from typing import Literal, Optional
 
@@ -360,7 +361,7 @@ async def index_server(
 async def search(
     interaction: discord.Interaction,
     query: str,
-    results: app_commands.Range[int, 1, 10] = 5,
+    results: app_commands.Range[int, 1, 10] = 3,
     channel: Optional[discord.TextChannel] = None,
     author: Optional[discord.Member] = None,
 ):
@@ -407,11 +408,8 @@ async def search(
 
     if not matches:
         embed = discord.Embed(
-            title="🔎 No Results",
-            description=(
-                f'I couldn\'t find anything visible to you for '
-                f'**"{query}"** in **{interaction.guild.name}**.'
-            ),
+            title="No results",
+            description="No visible matching posts. Try fewer words or a filename.",
             color=discord.Color.orange(),
         )
 
@@ -421,51 +419,7 @@ async def search(
         )
         return
 
-    embed = discord.Embed(
-        title=f'🔎 Search • "{query}"',
-        description=(
-            f"Showing **{len(matches)}** best match(es) from "
-            f"**{interaction.guild.name}**."
-        ),
-        color=discord.Color.blurple(),
-    )
-
-    for i, match in enumerate(matches, start=1):
-        if match["kind"] == "attachment":
-            value = (
-                f"{match['icon']} **{discord.utils.escape_markdown(match['filename'])}**\n"
-                f"Uploaded by **{discord.utils.escape_markdown(match['author_name'])}** • "
-                f"<t:{match['timestamp']}:f>\n"
-                f"[Jump to message]({match['jump_url']})"
-            )
-
-            field_name = (
-                f"{i}. {match['icon']} File • #{match['channel_name']}"
-            )
-        else:
-            value = (
-                f"{discord.utils.escape_markdown(match['snippet'])}\n"
-                f"**When:** <t:{match['timestamp']}:f> • "
-                f"[Jump to message]({match['jump_url']})"
-            )
-
-            field_name = (
-                f"{i}. 💬 #{match['channel_name']} • {match['author_name']}"
-            )
-
-        embed.add_field(
-            name=field_name[:256],
-            value=value[:1024],
-            inline=False,
-        )
-
-    embed.set_footer(
-        text=(
-            "File searches currently use filenames and file types, "
-            "not the contents inside the files."
-        )
-    )
-
+    embed = search_embed(interaction.guild_id, query, matches)
     await interaction.response.send_message(
         embed=embed,
         ephemeral=True,

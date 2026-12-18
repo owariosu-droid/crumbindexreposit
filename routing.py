@@ -68,7 +68,7 @@ def classify(question, last=None, follow=False):
 
 
 NOISE = set(
-    "please could would should find look up search check server discord archive here channel posted post posts messages message shared share uploaded summarize tell give us show latest recent said announce announced anyone everyone send sent decide decided agreed according mine my work works expand elaborate continue details detail else clarify changed expand other ones those these them they earlier before previous old prior one time exact exactly really explain mean means".split()
+    "information its details related regarding based previous discussions know available about anything some using help please could would should find look up search check server discord archive here channel posted post posts messages message shared share uploaded summarize tell give us show latest recent said announce announced anyone everyone send sent decide decided agreed according mine my work works expand elaborate continue details detail else clarify changed expand other ones those these them they earlier before previous old prior one time exact exactly really explain mean means".split()
 )
 
 
@@ -77,3 +77,68 @@ def keywords(question):
         w for w in tokenize(question) if len(w) > 1 and w not in STOP_WORDS | NOISE
     ]
     return list(dict.fromkeys(words))[:10]
+
+
+LOCAL = re.compile(
+    r"\b(?:our|we|workplace|internal|at work|department|onboarding|lab|office|"
+    r"campus|staff|employees?|workstations?|at the|access procedures?|help desk|"
+    r"team|colleagues?|coworkers?|in the building|call out|calling out)\b",
+    re.I,
+)
+ADVICE = re.compile(
+    r"\b(?:troubleshoot\w*|fix|suggest\w*|recommend\w*|advice|how (?:do (?:i|we|you)|would|can|should|to)|help me|what should|won't|cannot|can't|best practices?)\b",
+    re.I,
+)
+
+
+async def understand(question, last, follow, mode, turns):
+    """Model hints may broaden a search but never select permissions or authors."""
+    import ai_answer
+
+    route = classify(question, last, follow)
+    if mode != "auto":
+        return Route(mode, follow and last == mode), [], False
+    if route.kind in ("social", "clarify") or question.lower().startswith(
+        ("in general", "generally speaking", "using general knowledge")
+    ):
+        return route, [], False
+    import os
+
+    known = [
+        t.strip().lower()
+        for t in os.getenv("CRUMB_WORK_TERMS", "").split(",")
+        if t.strip()
+    ]
+    local = bool(
+        any(re.search(r"\b" + re.escape(t) + r"\b", question.lower()) for t in known)
+        or LOCAL.search(question)
+        or re.search(r"\b[A-Z]{2,8}\s+[A-Z][a-z]+", question)
+    )
+    advice = bool(ADVICE.search(question))
+    if route.kind == "server" and not advice:
+        return route, [], False
+    if local:
+        route = Route("server", route.follow and last == "server")
+    if (
+        local
+        or (route.kind == "server" and advice)
+        or (
+            route.kind == "general"
+            and not route.follow
+            and re.search(
+                r"\b(?:where|who|policy|procedure|rules|guidelines|resources|guide|equipment|location|training|support)\b",
+                question,
+                re.I,
+            )
+        )
+    ):
+        plan = await ai_answer.plan_query(question, turns)
+        if plan:
+            if plan["lookup"]:
+                route = Route("server", route.follow and last == "server")
+            return (
+                route,
+                plan["terms"],
+                route.kind == "server" and (advice or plan["advice"]),
+            )
+    return route, [], route.kind == "server" and advice

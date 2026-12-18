@@ -1,3 +1,4 @@
+from safeguards import safe_record, SECRET
 import os
 import re
 from datetime import datetime
@@ -130,8 +131,9 @@ def score_text(
     score = 0.0
     matched_terms = 0
 
+    words = tokenize(text_lower)
     for term in terms:
-        count = text_lower.count(term)
+        count = words.count(term) + words.count(term + 's')
 
         if not count:
             continue
@@ -226,7 +228,7 @@ async def search_messages(
     for row in message_candidates:
         channel = guild.get_channel(row["channel_id"])
 
-        if not isinstance(channel, discord.TextChannel):
+        if not isinstance(channel, discord.TextChannel) or SECRET.search(channel.name):
             continue
 
         if not user_can_read(channel, member) or not user_can_read(channel, guild.me):
@@ -278,7 +280,7 @@ async def search_messages(
     for row in attachment_candidates:
         channel = guild.get_channel(row["channel_id"])
 
-        if not isinstance(channel, discord.TextChannel):
+        if not isinstance(channel, discord.TextChannel) or SECRET.search(channel.name):
             continue
 
         if not user_can_read(channel, member) or not user_can_read(channel, guild.me):
@@ -356,4 +358,4 @@ async def search_messages(
         reverse=True,
     )
 
-    return ranked[:limit]
+    return [row for row in ranked if safe_record(row)][:limit]

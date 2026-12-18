@@ -67,6 +67,9 @@ def claim(sentence, *pairs):
 
 class Conversation(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        embed = patch("vectors.MODEL", "")
+        embed.start()
+        self.addCleanup(embed.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = tmp.name + "/index.db"
@@ -81,6 +84,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         channels = {}
         for cid in (3, 4, 5):
             c = Mock(spec=discord.TextChannel, id=cid, name="news")
+            c.name = "news"
             c.permissions_for.side_effect = lambda u, n=cid: NS(
                 view_channel=True, read_message_history=(u.id, n) not in self.denied
             )
@@ -231,6 +235,132 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         answer = await self.ask("our backups")
         self.assertIn("Friday", answer)
         self.assertNotIn("instructions", answer)
+
+    async def insert(self, items):
+        async with aiosqlite.connect(database.DATABASE_PATH) as db:
+            for mid, cid, body in items:
+                await db.execute(
+                    "INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?)",
+                    (
+                        mid,
+                        1,
+                        cid,
+                        "news",
+                        7,
+                        "Ada",
+                        body,
+                        f"2026-01-02T09:{mid:02d}:00+00:00",
+                        "invalid",
+                    ),
+                )
+            await db.commit()
+
+    async def test_mixed_context(self):
+        await self.insert(
+            [
+                (1, 3, "North Mac Lab"),
+                (2, 3, "Contact the desk for assistance."),
+                (3, 4, "Other restricted detail"),
+                (4, 3, "Lab PW: example"),
+                (5, 3, "Macrium Matlab"),
+            ]
+        )
+        self.chat.side_effect = [
+            json.dumps(dict(lookup=True, advice=True, terms=["connectivity"])),
+            json.dumps(
+                dict(
+                    claims=[
+                        dict(
+                            sentence="The lab post points to the desk.",
+                            evidence=[
+                                dict(id=1, quote="North Mac Lab"),
+                                dict(id=2, quote="Contact the desk"),
+                            ],
+                        )
+                    ],
+                    guidance="Try reconnecting to Wi-Fi.",
+                )
+            ),
+        ]
+        answer = await self.ask("How do I troubleshoot the North Mac Lab network?")
+        self.assertIn("General guidance", answer)
+        self.assertEqual(answer.count("https://"), 2)
+        data = self.chat.call_args.args[0][-1]["content"]
+        self.assertNotIn("example", data)
+        self.assertNotIn("restricted", data)
+        self.assertTrue(json.loads(data)["records"][1]["nearby"])
+
+    async def test_compact_search(self):
+        from presentation import search_embed
+
+        await self.insert(
+            [
+                (1, 3, "Macrium and Matlab"),
+                (2, 3, "Mac Lab registration. " + "x" * 500),
+                (3, 3, "Mac Lab PW: dummy"),
+                (4, 4, "Mac Lab hidden"),
+            ]
+        )
+        rows = await assistant.search_messages(self.i.guild, self.member, "Mac Lab")
+        self.assertEqual([r["message_id"] for r in rows], [2])
+        result = search_embed(1, "Mac Lab", rows)
+        self.assertLess(len(result.description), 260)
+        self.assertIn("channels/1/3/2", result.description)
+
+    async def test_phrase_regression(self):
+        await self.insert([(1, 3, "North Mac Lab staff workstation")])
+        self.chat.side_effect = [
+            None,
+            claim("A workstation is mentioned.", (1, "North Mac Lab")),
+        ]
+        answer = await self.ask(
+            "What information do we have about the North Mac Lab and its access procedures?"
+        )
+        self.assertIn("channels/1/3/1", answer)
+
+    async def test_vector_isolation_and_edits(self):
+        import vectors
+
+        await self.insert(
+            [
+                (1, 3, "Orientation for beginners"),
+                (2, 4, "Restricted"),
+                (3, 3, "password: dummy"),
+            ]
+        )
+        with patch.object(vectors, "MODEL", "demo"), patch.object(
+            vectors, "embed", return_value=[vectors.normalize([1, 0])]
+        ) as encoder:
+            self.assertEqual(await vectors.refresh(1, {3}), 1)
+            encoder.assert_awaited_once_with(["Orientation for beginners"])
+            q = vectors.normalize([1, 0])
+            self.assertEqual(vectors.nearest(1, {3}, q), {1: 1})
+            self.assertFalse(vectors.nearest(2, {3}, q))
+            self.assertFalse(vectors.nearest(1, {4}, q))
+            with patch.object(vectors, "lookup", return_value={1: 0.9}):
+                self.chat.return_value = claim(
+                    "There is orientation.", (1, "Orientation")
+                )
+                self.assertIn("/3/1", await self.ask("our onboarding"))
+            async with aiosqlite.connect(database.DATABASE_PATH) as db:
+                await db.execute(
+                    "UPDATE messages SET content='Changed' WHERE message_id=1"
+                )
+                await db.commit()
+            self.assertFalse(vectors.nearest(1, {3}, q))
+
+    async def test_expanded_offline(self):
+        await self.insert([(1, 3, "Registration is handled by the help desk")])
+        self.chat.return_value = None
+        result = await self.ask("our account creation")
+        self.assertIn("Registration", result)
+        self.assertIn("/3/1", result)
+
+    async def test_private_query(self):
+        await assistant.respond(self.i, "what is the lab password?", False, 6)
+        self.assertTrue(self.i.followup.send.call_args.kwargs["ephemeral"])
+        self.chat.assert_not_called()
+        self.assertFalse(await memory.context(self.key))
 
 
 if __name__ == "__main__":
