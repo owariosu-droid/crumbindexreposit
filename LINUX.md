@@ -20,6 +20,58 @@ systemctl status crumbindex --no-pager
 
 The bot resyncs commands on startup. Check /assistant_status, then ask a general question, a question about a known workplace post, and a follow-up. Verify links using a member with limited access. Set CRUMB_WORK_TERMS in the Air's .env to a comma-separated list of local names and abbreviations you want to trigger retrieval. Restart after configuration changes. Terms apply to all configured servers, while searches and memory remain scoped to the current server.
 
+## Two private choices
+
+Run /ask with a question. Only the requester can choose a button in the original server and channel. The prompt expires after 90 seconds. No lookup happens until selection.
+
+- **AI + archive** uses conversation history and checks relevant server posts when appropriate. Source links support archive claims. Any additional model advice appears separately. A general question can bypass the archive.
+- **Archive only** uses SQLite, keyword ranking, synonyms and personal timelines. It skips Ollama, embeddings and AI planning. Its questions and topics are saved locally in a separate history. The reply still travels through Discord. /forget clears both histories for you on that server.
+
+To skip the buttons, use mode:auto or mode:archive. Existing mode:general and mode:server remain available. The latter still calls AI to summarize evidence. /search stays a direct local lookup.
+
+## Private M5 tunnel
+
+The existing SSH loopback tunnel remains supported. SSH encrypts and authenticates traffic in both directions. Verify the M5 host key and limit Remote Login to the intended account. Keep Ollama network exposure and cloud models disabled. Never share the bot token or private SSH keys. Trust both computers and their local administrators. Loopback TCP is reachable by other local processes.
+
+For stronger isolation on Linux, use the optional private socket below. This removes the need for a local TCP listener for the M5. The Linux fallback remains on 127.0.0.1:11435. These instructions assume a standard SSH port and a resolvable M5 hostname.
+
+1. On the M5 run these commands and record the user, host and ED25519 fingerprint.
+
+```bash
+echo "$(whoami)@$(scutil --get LocalHostName).local"
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+2. On Linux replace the example target. Compare the fingerprint against the one you read directly on the M5 before accepting. Stop if it differs. If the key is already known, check it with ssh-keygen. This one-time login uses your usual SSH authentication.
+
+```bash
+TARGET='username@hostname.local'
+ssh -F /dev/null -o StrictHostKeyChecking=ask -o HostKeyAlgorithms=ssh-ed25519 "$TARGET" true
+ssh-keygen -F "${TARGET#*@}" -l
+```
+
+3. From the Linux checkout start the new tunnel in its own terminal. It requires a previously trusted host key. Keep it running.
+
+```bash
+bash tunnel.sh "$TARGET" --private
+```
+
+4. From another Linux terminal verify the connection, then set CRUMB_PRIVATE_TUNNEL=1 in the bot's .env and restart crumbindex. Stop the old TCP tunnel only after /assistant_status and an AI question work on the M5 model.
+
+```bash
+curl --unix-socket "$HOME/.local/state/crumbindex/ollama.sock" -fsS http://localhost/api/tags
+```
+
+The bot checks socket ownership and permissions. A missing or unsafe socket disables the M5 path. It will not retry on the former TCP port. To roll back, restore the original tunnel and remove CRUMB_PRIVATE_TUNNEL before restarting. Password authentication may prompt again after disconnects.
+
+For key authentication use a dedicated ED25519 key at ~/.ssh/crumbindex_m5 on Linux. Keep its private half on Linux. The private tunnel script automatically selects this key when present. On the M5, a dedicated public key entry in ~/.ssh/authorized_keys can restrict its use to this forward. Prefix that one public key with the following options and a space. Leave other keys unchanged.
+
+```text
+restrict,port-forwarding,permitopen="127.0.0.1:11434",command="/usr/bin/false"
+```
+
+For a dedicated SSH account, an administrator can also restrict AllowTcpForwarding to local and PermitOpen to 127.0.0.1:11434 in sshd configuration. No SSH changes are required to keep using the existing tunnel.
+
 ## Optional CPU answers while the M5 sleeps
 
 The default works without extra installs. When both models are offline the Air can answer greetings and show short linked matches using local terms and synonyms. New AI-generated answers require a running model. To add a small secondary model, keep the M5 tunnel on 11434. The separate Linux service uses only 127.0.0.1:11435. The 4 GB Air may be slow. Memory pressure, thermal throttling, or timeouts can still cause excerpt-only answers.

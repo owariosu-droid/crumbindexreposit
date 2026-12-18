@@ -362,6 +362,47 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.chat.assert_not_called()
         self.assertFalse(await memory.context(self.key))
 
+    async def test_archive_never_contacts_ollama(self):
+        await self.seed()
+        with patch("vectors.lookup", side_effect=AssertionError), patch.object(
+            ai_answer, "plan_query", side_effect=AssertionError
+        ):
+            await assistant.respond(self.i, "our backups", False, 6, "archive")
+            self.assertIn(
+                "Friday", self.i.followup.send.call_args.kwargs["embed"].description
+            )
+            self.chat.assert_not_called()
+        self.chat.return_value = "A filesystem stores files."
+        await self.ask("Explain Linux")
+        self.assertNotIn("backups", str(self.chat.call_args))
+        self.assertIn("archive_only", await memory.context(self.key))
+        await assistant.forget(self.i)
+        self.assertFalse(await memory.context(self.key))
+
+    async def test_private_choice_owner_and_replay(self):
+        from modes import AnswerChoice
+
+        self.i.channel_id = 55
+        self.i.response = AsyncMock()
+        self.i.delete_original_response = AsyncMock()
+        view = AnswerChoice(self.i, "hello", False, 5)
+        self.assertEqual(len(view.children), 2)
+        other = NS(
+            user=Mock(spec=discord.Member, id=8),
+            guild_id=1,
+            channel_id=55,
+            response=AsyncMock(),
+        )
+        with patch.object(assistant, "respond", new_callable=AsyncMock) as send:
+            await view.choose(other, "auto")
+            send.assert_not_called()
+            self.assertTrue(other.response.send_message.call_args.kwargs["ephemeral"])
+            await view.children[0].callback(self.i)
+            await view.choose(self.i, "archive")
+            send.assert_awaited_once_with(self.i, "hello", False, 5, "auto")
+            self.assertTrue(self.i.response.defer.call_args.kwargs["ephemeral"])
+        self.assertIsNone(view.question)
+
 
 if __name__ == "__main__":
     unittest.main()

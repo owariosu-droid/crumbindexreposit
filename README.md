@@ -2,13 +2,15 @@
 
 [Linux deployment, optional CPU fallback and embedding setup](LINUX.md)
 
+With no mode specified, /ask presents two private buttons. **AI + archive** uses auto mode. **Archive only** stays in SQLite with isolated history and no model calls. See the Linux guide for private SSH socket setup.
+
 **Auto mode** can combine linked server claims and separately labeled general guidance. It uses local routing rules and an Ollama planning request for ambiguous workplace questions. Ranking considers whole words, phrases, term rarity, related vocabulary and optional local embeddings. Up to two messages within four minutes of each of the top three hits in the same channel can provide discussion context. The source limit still applies. Model hints cannot change access checks. Personal timelines retain author and date constraints.
 
 **Search** shows three compact previews by default. Use the results option for up to ten. It runs without a model and filters likely credentials.
 
 ## Conversational commands
 
-- **/ask** automatically chooses a greeting, general Ollama conversation or a server lookup. Try “How does SSH forwarding work?” followed by “Can you show a Linux example?” General answers use model knowledge and recent conversation, without searching the server.
+- **/ask mode:auto** automatically chooses a greeting, general Ollama conversation or a server lookup. Try “How does SSH forwarding work?” followed by “Can you show a Linux example?” General answers use model knowledge and recent conversation, without searching the server.
 - For archive questions try “What did we decide about backups?” or “What was my previous schedule?” followed by “before that?” and “show all my schedules”. Use **mode:server** to require evidence or **mode:general** for general knowledge. **follow_up:True** continues the prior topic. “Back to printer” recalls a saved archive topic. Automatic routing and keyword matches use English heuristics.
 - **/search** keeps its existing filters and returns direct indexed results without calling Ollama. **/assistant_status** checks availability. **/forget** clears your saved conversation and topics for this server while keeping the message index.
 - Answers are ephemeral. Each server/member pair has up to ten recent successful turns and ten archive topics in the existing local crumb_context table. This spans channels and restarts. Questions and general replies are stored in bounded form. Avoid entering secrets. Archive answers are retrieved again under current permissions. Server text is never copied into conversation history.

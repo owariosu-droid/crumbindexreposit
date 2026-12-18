@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 
 from ai_answer import status
 import assistant
+from modes import AnswerChoice, PROMPT
 from database import (
     init_database,
     indexed_message_count,
@@ -442,14 +443,14 @@ async def forget(interaction: discord.Interaction):
 @app_commands.describe(
     question="Ask normally, like: Where is the account creation audio?",
     sources="How many source items the assistant may use",
-    mode="Auto-detect the question or choose general knowledge or server evidence.",
+    mode="Leave blank for private buttons. Auto uses AI, archive skips all models.",
 )
 async def ask(
     interaction: discord.Interaction,
     question: str,
     sources: app_commands.Range[int, 2, 8] = 6,
     follow_up: bool = False,
-    mode: Literal["auto", "general", "server"] = "auto",
+    mode: Optional[Literal["auto", "archive", "general", "server"]] = None,
 ):
     if await reject_unconfigured_server(interaction):
         return
@@ -461,6 +462,13 @@ async def ask(
         await interaction.response.send_message(
             "I couldn't resolve your server permissions.",
             ephemeral=True,
+        )
+        return
+
+    if mode is None:
+        await interaction.response.send_message(
+            PROMPT, ephemeral=True,
+            view=AnswerChoice(interaction, question, follow_up, sources),
         )
         return
 

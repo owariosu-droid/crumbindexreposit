@@ -51,7 +51,9 @@ def render(guild_id, rows, claims):
     return "\n\n".join(lines) or NO_EVIDENCE
 
 
-async def server_answer(i, question, route, state, turns, limit, hints, mixed):
+async def server_answer(
+    i, question, route, state, turns, limit, hints, mixed, local_only=False
+):
     prior = next((t["question"] for t in reversed(turns) if t["kind"] == "server"), "")
     plan, rows, label = await resolve(
         i, question, route.follow, limit, search_messages, previous_state=state
@@ -61,7 +63,9 @@ async def server_answer(i, question, route, state, turns, limit, hints, mixed):
     if not rows and label.startswith("No further"):
         return label, state, []
     if plan["topic"] == "server":
-        rows = await hybrid(i, question, plan["terms"], hints, rows, limit)
+        rows = await hybrid(
+            i, question, plan["terms"], hints, rows, limit, local_only=local_only
+        )
     else:
         rows = [r for r in rows if safe_record(r)][:limit]
     if not rows or not access(i, rows, i.user):
@@ -86,13 +90,17 @@ async def server_answer(i, question, route, state, turns, limit, hints, mixed):
             plan,
             rows,
         )
-    claims = await ai_answer.summarize(
-        question,
-        plan,
-        rows,
-        prior if route.follow else "",
-        mixed=mixed,
-        conversation=turns if route.follow else (),
+    claims = (
+        None
+        if local_only
+        else await ai_answer.summarize(
+            question,
+            plan,
+            rows,
+            prior if route.follow else "",
+            mixed=mixed,
+            conversation=turns if route.follow else (),
+        )
     )
     if isinstance(claims, tuple):
         verified, guidance = claims
@@ -104,7 +112,7 @@ async def server_answer(i, question, route, state, turns, limit, hints, mixed):
     if claims is None:
         # Extractive fallback only for ordinary text. Never echo a serialized record.
         claims = []
-        for n, row in enumerate(rows[:3], 1):
+        for n, row in enumerate(rows[: limit if local_only else 3], 1):
             if row.get("neighbour"):
                 continue
             body = preview(ai_answer.record(row, n)["text"], set(plan["terms"]), 150)
@@ -118,7 +126,8 @@ async def server_answer(i, question, route, state, turns, limit, hints, mixed):
                 )
         if claims:
             return (
-                "**Related posts · offline**\n" + render(i.guild_id, rows, claims),
+                ("" if local_only else "**Related posts · offline**\n")
+                + render(i.guild_id, rows, claims),
                 plan,
                 rows,
             )
@@ -140,8 +149,13 @@ async def respond(i, question, follow, limit, mode="auto"):
                 ephemeral=True,
             )
             return
+        local_only = mode == "archive"
         initial = classify(question) if mode == "auto" else Route(mode)
         state = {} if initial.kind == "social" else await context(key)
+        local_history = state.pop("archive_only", {})
+        shared = state
+        if local_only:
+            state = local_history
         turns = state.pop("turns", [])
         last = (
             turns[-1]["kind"] if turns else ("server" if state.get("topic") else None)
@@ -154,7 +168,14 @@ async def respond(i, question, follow, limit, mode="auto"):
         for topic in [state, *state.get("recent", [])]:
             if "terms" in topic and unsafe(" ".join(topic["terms"])):
                 topic["terms"] = []
-        route, hints, mixed = await understand(question, last, follow, mode, turns)
+        if local_only:
+            route, hints, mixed = (
+                Route("server", follow or classify(question, last).follow),
+                [],
+                False,
+            )
+        else:
+            route, hints, mixed = await understand(question, last, follow, mode, turns)
         rows = []
         save = False
         if route.kind == "social":
@@ -175,9 +196,17 @@ async def respond(i, question, follow, limit, mode="auto"):
                 or "I couldn't get a usable answer from local Ollama. Try again or use /search for server posts."
             )
         else:
-            title = "Server archive"
+            title = "Archive only" if local_only else "Server archive"
             answer, state, rows = await server_answer(
-                i, question, route, state, turns, limit, hints, mixed
+                i,
+                question,
+                route,
+                state,
+                turns,
+                limit,
+                hints,
+                mixed,
+                local_only=local_only,
             )
             save = bool(rows)
             if mixed and answer == NO_EVIDENCE:
@@ -217,6 +246,11 @@ async def respond(i, question, follow, limit, mode="auto"):
                 )
             )
             state["turns"] = turns[-10:]
+            if local_only:
+                shared["archive_only"] = state
+                state = shared
+            elif local_history:
+                state["archive_only"] = local_history
             await context(key, state)
         embed = discord.Embed(
             title=title, description=answer, color=discord.Color.blurple()

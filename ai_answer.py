@@ -1,6 +1,8 @@
 """Local-only Ollama adapter. No user-selected endpoints, tools or shared chats."""
 
 import asyncio
+from pathlib import Path
+import stat
 import json
 import os
 import re
@@ -18,13 +20,34 @@ BACKUP = os.getenv("OLLAMA_FALLBACK_MODEL", "").strip()
 LOCAL = "http://127.0.0.1:11435/api/"
 
 
+PRIVATE = os.getenv("CRUMB_PRIVATE_TUNNEL", "0") == "1"
+SOCKET = Path.home() / ".local/state/crumbindex/ollama.sock"
+
+
+def session(base, timeout):
+    connector = None
+    if base == BASE and PRIVATE:
+        parent = SOCKET.parent.lstat()
+        sock = SOCKET.lstat()
+        if (
+            not stat.S_ISDIR(parent.st_mode)
+            or not stat.S_ISSOCK(sock.st_mode)
+            or any(s.st_uid != os.getuid() or s.st_mode & 0o077 for s in (parent, sock))
+        ):
+            raise PermissionError("Unsafe Ollama socket")
+        connector = aiohttp.UnixConnector(path=str(SOCKET))
+    return aiohttp.ClientSession(
+        connector=connector,
+        trust_env=False,
+        timeout=aiohttp.ClientTimeout(total=timeout),
+    )
+
+
 async def available(base, model):
     if not model or "cloud" in model.lower():
         return False
     try:
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=3)
-        ) as client:
+        async with session(base, 3) as client:
             async with client.get(base + "tags", allow_redirects=False) as response:
                 models = (await response.json())["models"]
                 if any(
@@ -34,7 +57,14 @@ async def available(base, model):
                     for m in models
                 ):
                     return True
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError):
+    except (
+        OSError,
+        aiohttp.ClientError,
+        asyncio.TimeoutError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ):
         pass
     return False
 
@@ -115,9 +145,7 @@ async def request(base, model, messages, grounded, schema):
     if model.lower().startswith("qwen3"):
         payload["think"] = False
     try:
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=75)
-        ) as client:
+        async with session(base, 75) as client:
             async with client.post(
                 base + "chat", json=payload, allow_redirects=False
             ) as response:
@@ -126,7 +154,14 @@ async def request(base, model, messages, grounded, schema):
                 answer = (await response.json())["message"]["content"]
                 if isinstance(answer, str) and 0 < len(answer.strip()) <= 12000:
                     return answer.strip()
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError):
+    except (
+        OSError,
+        aiohttp.ClientError,
+        asyncio.TimeoutError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ):
         pass
     return None
 

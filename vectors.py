@@ -40,9 +40,7 @@ async def embed(texts, query=False):
         else ""
     )
     try:
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=12 if query else 60)
-        ) as session:
+        async with ai_answer.session(ai_answer.BASE, 12 if query else 60) as session:
             async with session.get(
                 ai_answer.BASE + "tags", allow_redirects=False
             ) as resp:
@@ -65,6 +63,7 @@ async def embed(texts, query=False):
                 if len(result) == len(texts):
                     return [normalize(v) for v in result]
     except (
+        OSError,
         aiohttp.ClientError,
         asyncio.TimeoutError,
         KeyError,

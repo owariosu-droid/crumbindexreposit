@@ -100,14 +100,18 @@ def rank(rows, terms, extras, scores, limit):
     return result
 
 
-async def hybrid(i, question, terms, hints, rows, limit):
+async def hybrid(i, question, terms, hints, rows, limit, *, local_only=False):
     channels = visible(i)
     if not channels:
         return []
     terms = keywords(" ".join(terms))
     extra = list(dict.fromkeys(expand(terms) + hints))[:18]
-    scores = await vectors.lookup(
-        i.guild_id, channels, question + " " + " ".join(terms)
+    scores = (
+        {}
+        if local_only
+        else await vectors.lookup(
+            i.guild_id, channels, question + " " + " ".join(terms)
+        )
     )
     rows = [r for r in rows if r["channel_id"] in channels]
     if extra and len([r for r in rows if safe_record(r)]) < limit:
@@ -129,7 +133,7 @@ async def hybrid(i, question, terms, hints, rows, limit):
             )
             rows.extend(message(r, terms) for r in found if r["channel_id"] in channels)
         primary = rank(rows, terms, extra, scores, limit)
-        if not primary or limit < 2:
+        if local_only or not primary or limit < 2:
             return primary
         seen = {r["message_id"] for r in primary}
         nearby = []

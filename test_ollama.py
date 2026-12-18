@@ -6,6 +6,7 @@ import ai_answer as ai
 
 
 async def check():
+    ai.PRIVATE = False
     ai.BACKUP = ""
     ai.MODEL = "llama3.2:3b"
     assert ai.BASE == "http://127.0.0.1:11434/api/"
