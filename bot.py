@@ -1,13 +1,13 @@
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from ai_answer import status, summarize
-from memory import context, resolve
+from ai_answer import status
+import assistant
 from database import (
     init_database,
     indexed_message_count,
@@ -474,23 +474,28 @@ async def search(
 
 @bot.tree.command(name="forget", description="Clear your question context here.")
 async def forget(interaction: discord.Interaction):
-    await context((interaction.guild_id, interaction.user.id), {})
-    await interaction.response.send_message("Your saved topics for this server were cleared. Indexed messages are unchanged.", ephemeral=True)
+    if await reject_unconfigured_server(interaction):
+        return
+    await interaction.response.defer(ephemeral=True)
+    await assistant.forget(interaction)
+    await interaction.followup.send("Your saved conversation and topics for this server were cleared. Indexed messages are unchanged.", ephemeral=True)
 
 
 @bot.tree.command(
     name="ask",
-    description="Ask a question using messages and file metadata from this server.",
+    description="Chat, ask technical questions, or look up information from this server.",
 )
 @app_commands.describe(
     question="Ask normally, like: Where is the account creation audio?",
     sources="How many source items the assistant may use",
+    mode="Auto-detect the question or choose general knowledge or server evidence.",
 )
 async def ask(
     interaction: discord.Interaction,
     question: str,
     sources: app_commands.Range[int, 2, 8] = 6,
     follow_up: bool = False,
+    mode: Literal["auto", "general", "server"] = "auto",
 ):
     if await reject_unconfigured_server(interaction):
         return
@@ -510,37 +515,7 @@ async def ask(
         thinking=True,
     )
 
-    state, matches, title = await resolve(interaction, question, follow_up, sources, search_messages)
-    if not matches:
-        await interaction.followup.send(
-            title if state is None or title.startswith("No further") else
-            "No matching indexed posts found in channels you can read. Try fewer keywords.",
-            ephemeral=True)
-        return
-    await context((interaction.guild_id, interaction.user.id), state)
-    summary = await summarize(question, state, matches)
-    # Permissions can change while a slow local model is running.
-    member = interaction.guild.get_member(interaction.user.id) or interaction.user
-    for match in matches:
-        channel = interaction.guild.get_channel(match["channel_id"])
-        if not channel or not user_can_read(channel, member) or not user_can_read(channel, interaction.guild.me):
-            await interaction.followup.send("Access changed. Please ask again.", ephemeral=True)
-            return
-    embed = discord.Embed(title="🍞 " + title[:245], color=discord.Color.blurple())
-    embed.description = ("**Local Ollama summary • check sources**\n" +
-                         discord.utils.escape_markdown(summary)[:780] if summary else
-                         "Local excerpts • no AI summary available")
-    for n, m in enumerate(matches[:8], 1):
-        text = ("Filename only • " + m["filename"] if m["kind"] == "attachment"
-                else m["snippet"])
-        embed.add_field(name=f"[{n}] {m['created_at']:%Y-%m-%d} • #{m['channel_name'][:42]}",
-                        value=discord.utils.escape_markdown(text)[:420] +
-                              f" [Jump]({m['jump_url']})", inline=False)
-    embed.set_footer(text="Post dates • Verify with Jump. Try ‘before that’, ‘show all’ or ‘back to [topic]’. /forget clears saved topics.")
-    await interaction.followup.send(
-        embed=embed,
-        ephemeral=True,
-    )
+    await assistant.respond(interaction, question, follow_up, sources, mode)
 
 
 @bot.tree.error

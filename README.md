@@ -1,4 +1,29 @@
-# Crumbindex on macOS
+# CrumbIndex
+
+## Conversational commands
+
+- **/ask** automatically chooses a greeting, general Ollama conversation or a server lookup. Try “How does SSH forwarding work?” followed by “Can you show a Linux example?” General answers use model knowledge and recent conversation, without searching the server.
+- For archive questions try “What did we decide about backups?” or “What was my previous schedule?” followed by “before that?” and “show all my schedules”. Use **mode:server** to require evidence or **mode:general** for general knowledge. **follow_up:True** continues the prior topic. “Back to printer” recalls a saved archive topic. Automatic routing and keyword matches use English heuristics.
+- **/search** keeps its existing filters and returns direct indexed results without calling Ollama. **/assistant_status** checks availability. **/forget** clears your saved conversation and topics for this server while keeping the message index.
+- Answers are ephemeral. Each server/member pair has up to ten recent successful turns and ten archive topics in the existing local crumb_context table. This spans channels and restarts. Questions and general replies are stored in bounded form. Avoid entering secrets. Archive answers are retrieved again under current permissions. Server text is never copied into conversation history.
+- General answers are labeled separately. Archive answers cite only selected posts. The bot checks quoted evidence against records and constructs jump links. A matching quote cannot prove that a summary interprets it correctly. Verify important claims against the posts. Injection filters and instruction separation reduce risk but cannot guarantee model reliability. The model has no tools.
+- Schedule matching uses posting order and English patterns. A previous matching post may describe a proposed shift. Files are indexed by metadata only. Deleted messages missed while offline may remain in the index.
+
+## Updating an existing Linux Mint installation
+
+In the existing clone, with your service account, check the working tree and update the code.
+
+```sh
+git status --short
+git pull --ff-only
+.venv/bin/python -m unittest -v
+.venv/bin/python verify.py
+.venv/bin/python test_ollama.py
+```
+
+Keep your .env, database, working directory and M5 tunnel unchanged. No additional packages, data migration or reindex are required for this update. Tests use temporary SQLite data and a simulated model. Restart your existing process once after tests pass. If installed as crumbindex.service, use `sudo systemctl restart crumbindex` and `systemctl status crumbindex --no-pager`. Otherwise restart with your usual process manager. Startup resyncs slash commands. Verify /assistant_status and try both modes with a restricted member. Use an administrator's /index_server history_limit:0 only if you need to backfill missing history.
+
+## Original macOS setup
 
 Keep the existing Discord application, token, server installation and permissions. Only one copy should run. The following uses the same Mac and default database filename. For a new Mac, transfer the stopped bot's .env and SQLite backup privately first.
 
@@ -62,17 +87,6 @@ Check .env privately. Keep DISCORD_TOKEN and GUILD_IDS (or GUILD_ID), set DATABA
 
 Keep the Mac awake and Terminal running. Wait for slash command sync. Try /assistant_status, /ask and /search. Check a second member's results with different permissions. If commands are absent check GUILD_IDS, applications.commands installation scope, Message Content Intent and channel permissions. When satisfied update your service to use this folder and its .venv/bin/python with bot.py. For rollback stop this copy first and restart the old one. Later updates require stopping, git pull --ff-only, reinstalling requirements in the venv and restarting.
 
-## Privacy and limits
+## Ollama and privacy
 
-Local Ollama at 127.0.0.1:11434 receives only the question, topic and selected records. Keep this service local and trusted. No web search tools. Discord still requires internet. The bot serializes inference and falls back to excerpts after six seconds waiting for a busy model or a failed request. Model summaries can make mistakes. Check numbered sources. No model conversation is shared across users.
-
-## Local keyword memory
-
-An administrator can run /index_server history_limit:0 once for all available text channel history. Check skipped channels.
-
-- /ask question:printer setup guide searches the server. Use follow_up:True to combine new keywords with the last topic. Try "back to printer" later.
-- /ask question:my printer guide looks for your own messages with those keywords.
-- /ask question:what was my previous schedule? looks for the second newest distinct matching post you authored. If there is only one match it is labeled as such. Ask "before that", "show all my schedules", then "more" to page through personal matches.
-- /forget removes your ten most recent saved search topics and position in this server. These persist locally across channels and restarts until cleared or displaced. It leaves the server index intact. Replies are ephemeral. Keep the database private.
-
-Matches are excerpts, not verified facts. Dates describe posting time. Schedule patterns can miss unusual formats or match unrelated times. Consecutive identical matches are collapsed. Only indexed text is used for personal timelines. File search uses metadata. The index does not preserve prior edits, and offline deletions may be stale. Check Jump links. Keyword matching is English-oriented. Run python3 verify.py for an offline synthetic test.
+The bot uses only the existing loopback Ollama endpoint, including over the SSH tunnel. Disable Ollama cloud features and use a local model with JSON schema support. General requests include recent general turns. Server requests include the current question, relevant prior question, topic and selected accessible records. The model never browses the web. Discord connectivity remains required. If Ollama is busy or unreachable, general questions get an availability notice and archive requests can return short attributed excerpts. Invalid model evidence is withheld.
